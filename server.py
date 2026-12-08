@@ -3,8 +3,33 @@ import os
 import socket
 import threading
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+from database import init_db
+from handlers import (
+    handle_book_room,
+    handle_chat_assistant,
+    handle_check_availability,
+    handle_record_strike,
+    handle_register_or_check,
+    handle_send_deals_email,
+)
+
 HOST = os.getenv("SERVER_HOST", "0.0.0.0")
 PORT = int(os.getenv("SERVER_PORT", "9000"))
+
+ACTION_HANDLERS = {
+    "register_or_check": lambda data, ip: handle_register_or_check(data, ip),
+    "check_availability": lambda data, _ip: handle_check_availability(data),
+    "book_room": lambda data, ip: handle_book_room(data, ip),
+    "record_strike": lambda data, ip: handle_record_strike(data, ip),
+    "send_deals_email": lambda data, _ip: handle_send_deals_email(data),
+    "chat_assistant": lambda data, _ip: handle_chat_assistant(data),
+}
 
 
 def send_json(conn: socket.socket, payload: dict) -> None:
@@ -13,57 +38,22 @@ def send_json(conn: socket.socket, payload: dict) -> None:
 
 
 def route_request(request: dict, client_ip: str) -> dict:
+    if not isinstance(request, dict):
+        return {"status": "error", "message": "Request must be a JSON object."}
+
     action = request.get("action", "")
     data = request.get("data", {})
+    if not isinstance(data, dict):
+        return {"status": "error", "message": "'data' must be a JSON object."}
 
-    # TODO: Connect handlers.py to PostgreSQL for CNIC, IP, strikes, bans, and bookings
-    if action == "register_or_check":
-        cnic = data.get("cnic", "").strip()
-        return {
-            "status": "ok",
-            "message": "Registration/returning-customer check placeholder",
-            "client_ip": client_ip,
-            "cnic": cnic,
-            "returning_customer": False,
-            "discount_percent": 0,
-        }
+    handler = ACTION_HANDLERS.get(action)
+    if handler is None:
+        return {"status": "error", "message": f"Unknown action: {action}"}
 
-    if action == "check_availability":
-        return {
-            "status": "ok",
-            "rooms": [
-                {"room": "101", "available": True, "available_till": "2026-12-10 12:00"},
-                {"room": "102", "available": False, "available_till": None},
-            ],
-        }
-
-    if action == "book_room":
-        return {
-            "status": "ok",
-            "message": "Room booking placeholder (check ban/strikes and log event)",
-            "client_ip": client_ip,
-        }
-
-    if action == "record_strike":
-        return {
-            "status": "ok",
-            "message": "Strike recorded placeholder (ban CNIC & IP after 3 strikes)",
-        }
-
-    if action == "send_deals_email":
-        return {
-            "status": "ok",
-            "message": "Returning-customer deal email hook placeholder",
-        }
-
-    if action == "chat_assistant":
-        question = data.get("question", "")
-        return {
-            "status": "ok",
-            "reply": f"Registration assistant placeholder for: {question}",
-        }
-
-    return {"status": "error", "message": f"Unknown action: {action}"}
+    try:
+        return handler(data, client_ip)
+    except Exception as exc:
+        return {"status": "error", "message": f"Server error: {exc}"}
 
 
 def handle_client(conn: socket.socket, addr: tuple[str, int]) -> None:
@@ -95,6 +85,8 @@ def handle_client(conn: socket.socket, addr: tuple[str, int]) -> None:
 
 
 def main() -> None:
+    init_db()
+
     server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server_sock.bind((HOST, PORT))
